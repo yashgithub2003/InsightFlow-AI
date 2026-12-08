@@ -7,6 +7,11 @@ from llm.groq_client import llm, llm2
 from graph.states import (AgentState,IntentResponse,SQLQueriesResponse,RouteResponse,WebSearchPlan,LLMResponse)
 from graph.web_search import tavily_search
 
+def structured_llm(model, schema):
+    return model.with_structured_output(
+        schema,
+        method="json_schema",
+    )
 
 def convert_value(value):
     if isinstance(value, Decimal):
@@ -99,9 +104,9 @@ Do not return multiple rephrasings of the same question.
 Return only the structured output.
 """
 
-    structured_llm = llm.with_structured_output(IntentResponse)
+    structured_model = structured_llm(llm, IntentResponse)
 
-    result = await structured_llm.ainvoke(prompt)
+    result = await structured_model.ainvoke(prompt)
 
     state["intent"] = result.model_dump()
 
@@ -135,11 +140,9 @@ Choose both if both are required.
 Return only structured output.
 """
 
-    structured_llm = llm.with_structured_output(
-        RouteResponse
-    )
+    structured_model = structured_llm(llm, RouteResponse)
 
-    result = await structured_llm.ainvoke(prompt)
+    result = await structured_model.ainvoke(prompt)
 
     state["route"] = result.route
     state["route_reason"] = result.reason
@@ -165,7 +168,6 @@ async def sql_generator(state: AgentState):
         state["queries_result"] = {}
         return state
 
-    structured_llm = llm.with_structured_output(SQLQueriesResponse)
         
     prompt = f"""
 You are a PostgreSQL SQL generator for a BI system.
@@ -250,7 +252,9 @@ Check that:
 
 Return only the structured response.
 """
-    response = await structured_llm.ainvoke(prompt)
+    structured_model = structured_llm(llm, SQLQueriesResponse)
+
+    response = await structured_model.ainvoke(prompt)
 
 
     sql_queries = {}
@@ -359,9 +363,7 @@ Prefer recent information relevant to the requested period.
 
 Return exactly ONE precise search query and nothing else.
 """
-    planner = llm.with_structured_output(
-        WebSearchPlan
-    )
+    planner = structured_llm(llm, WebSearchPlan)
 
     plan = await planner.ainvoke(
         planner_prompt
@@ -472,7 +474,7 @@ async def generate_answer(state: AgentState):
     )
 
     prompt = f"""
-You are a BI analyst.
+You are a senior BI analyst. Turn the available data into a concise, natural business story answering the user's question.
 
 QUESTION:
 {state["query"]}
@@ -483,33 +485,33 @@ INTERNAL DATA:
 EXTERNAL DATA:
 {web_results}
 
-RULES:
-- Internal data is authoritative for company numbers.
-- Use external data only for relevant context.
-- Never invent facts or causes.
-- Start with a direct answer using actual numbers.
-- Calculate absolute and percentage changes when possible.
-- Compare relevant periods and dimensions.
-- For WHY questions, identify and rank measurable drivers.
-- Correlation does not prove causation.
-- If the data cannot establish why something happened, say so.
-- Synthesize the results instead of repeating them.
-- Do not mention SQL, prompts, or implementation details.
-- Write for a business stakeholder.
+Analyze the data and write 3–5 connected paragraphs in plain text.
 
-OUTPUT:
+Rules:
+- Answer the question directly and lead with the most important finding.
+- Internal data is authoritative for company facts and numbers.
+- Use only supported facts and numbers. Never invent products, values, percentages, dates, trends, causes, or explanations.
+- Preserve the user's requested metric, dimension, filters, dates, and comparisons.
+- For rankings, identify the most important highest or lowest performers.
+- For "by product", category, region, customer, or similar questions, explain the important distribution and patterns rather than listing every row.
+- Use meaningful comparisons, percentages, contributions, rankings, and changes when supported by the data.
+- For WHY, DROP, DECLINE, DECREASE, INCREASE, or GROWTH questions, separate observed facts from possible explanations and never present correlation as causation.
+- Use external data only when relevant and never let it override internal data.
+- Explain what the findings mean for the business and finish with a practical, evidence-based implication or recommendation.
+- Focus on the few findings that materially answer the question; do not repeat or overload the story with raw data.
 
-Summary:
-<direct answer>
+Writing:
+- Write like an experienced analyst speaking to an executive.
+- Make the paragraphs flow naturally from finding → drivers/patterns → meaning → implication.
+- Use actual numbers naturally within sentences.
+- Interpret the data instead of merely repeating it.
+- Use complete sentences and short paragraphs.
 
-Key drivers:
-- <driver and numbers>
-
-External context:
-<only if relevant>
-
-Business insight:
-<data-supported interpretation>
+Output restrictions:
+- Plain text paragraphs only.
+- No Markdown, headings, labels, bullets, numbered lists, tables, JSON, *, **, #, or ---.
+- Do not mention SQL, databases, prompts, AI, models, LangChain, or implementation details.
+- Return only the business story.
 """
 
     response = await llm2.ainvoke(prompt)
@@ -521,7 +523,7 @@ Business insight:
 # visualization
 async def generate_visualizations(state: AgentState):
 
-    structured_llm = llm.with_structured_output(LLMResponse)
+    structured_model = structured_llm(llm, LLMResponse)
 
     query_results = state.get("queries_result", {})
 
@@ -531,62 +533,35 @@ You are a BI visualization planner.
 QUESTION:
 {state["query"]}
 
-SUMMARY:
-{state["final_result"]}
-
 DATA:
 {json.dumps(query_results, indent=2, default=str)}
 
-Your job is to select appropriate charts based ONLY on the SQL DATA.
+Select only the charts that help answer the user's question.
 
-RULES:
+Rules:
 
+- Use ONLY the SQL data provided.
 - Create the minimum number of charts necessary.
-- For a simple comparison or ranking question, create exactly ONE chart.
-- Do not create alternative versions of the same chart.
-- bar = category comparison or ranking
-- line = time trend
-- pie = part-to-whole composition
-- scatter = relationship between two numeric values
+- For a simple comparison or ranking, create exactly one chart.
+- Do not create duplicate or alternative charts.
+- bar = category comparison or ranking.
+- line = time trend.
+- pie = part-to-whole composition.
+- scatter = relationship between two numeric values.
 
-For every visualization:
+For each chart:
+- type must be bar, pie, line, or scatter.
+- title must clearly describe the chart.
+- label_key must exactly match a column in the SQL result.
+- value_key must exactly match a numeric column in the SQL result.
+- Never invent columns or values.
+- Do not return chart data.
+- The application will populate the chart data.
 
-1. type = appropriate chart type
-2. title = clear chart title
-3. label_key = EXACT column name from the SQL result to use as the label
-4. value_key = EXACT numeric column name from the SQL result to use as the value
-
-IMPORTANT:
-
-- label_key MUST exist in the SQL result.
-- value_key MUST exist in the SQL result.
-- value_key MUST contain numeric values.
-- Do NOT create data.
-- Do NOT invent values.
-- Do NOT modify values.
-- Do NOT return chart rows.
-- The application will populate chart data from the SQL results.
-
-Example SQL result:
-
-[
-    {{"product": "Laptop", "revenue": 50000}},
-    {{"product": "Phone", "revenue": 30000}}
-]
-
-Correct visualization:
-
-{{
-    "type": "bar",
-    "title": "Revenue by Product",
-    "label_key": "product",
-    "value_key": "revenue"
-}}
-
-Return only structured output.
+Return only the structured visualization response.
 """
 
-    response = await structured_llm.ainvoke(prompt)
+    response = await structured_model.ainvoke(prompt)
 
     visualizations = []
 
@@ -648,6 +623,5 @@ Return only structured output.
         })
 
     return {
-        "summary": response.summary,
         "visualizations": visualizations
     }

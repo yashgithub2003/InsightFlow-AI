@@ -1,9 +1,9 @@
 import React from 'react'
 
-const Report = ({summary , report}) => {
+const Report = ({ report}) => {
     return (
         <>
-            <div>
+            {/* <div>
 
                 <h1 className="mt-2 text-3xl font-bold text-[#17324D]">
                     Business Performance Summary
@@ -12,7 +12,7 @@ const Report = ({summary , report}) => {
                 <p className="mt-3 max-w-4xl text-sm leading-7 text-[#64748B]">
                     {summary}
                 </p>
-            </div>
+            </div> */}
             <div>
 
                 <h1 className="mt-2 text-3xl font-bold text-[#17324D]">
